@@ -41,7 +41,7 @@ const cone = (d: T.Vector3, spread: number, sp: number) => d.clone().normalize()
 
 export class FX {
   sparks = new Particles(700, true); soft: Particles; blood: Particles; shake = 0; shakeOn = true; bloodLevel = 1
-  private light = new T.PointLight(0xffb060, 0, 5, 2); private decals: T.InstancedMesh; private dn = 0; private trails = new Map<Fighter, Trail>()
+  light = new T.PointLight(0xffb060, 0, 5, 2); private decals: T.InstancedMesh; private dn = 0; private trails = new Map<Fighter, Trail>()
   constructor(private scene: T.Scene) {
     this.soft = new Particles(500, false); this.blood = new Particles(900, false, (x, z, s) => this.splat(x, z, rnd(.03, .07) + s * 3))
     const cv = document.createElement('canvas'); cv.width = cv.height = 128; const c = cv.getContext('2d')!; c.fillStyle = '#fff'
@@ -79,7 +79,7 @@ class Trail {
   mesh: T.Mesh; private n = 14; private h: { a: T.Vector3; b: T.Vector3; t: number }[] = []; private time = 0
   constructor(scene: T.Scene) {
     const g = new T.BufferGeometry(), N = this.n * 2; g.setAttribute('position', new T.BufferAttribute(new Float32Array(N * 3), 3)); g.setAttribute('al', new T.BufferAttribute(new Float32Array(N), 1)); const ix: number[] = []; for (let i = 0; i < this.n - 1; i++) { const k = i * 2; ix.push(k, k + 1, k + 2, k + 1, k + 3, k + 2) } g.setIndex(ix)
-    this.mesh = new T.Mesh(g, new T.ShaderMaterial({ transparent: true, depthWrite: false, side: T.DoubleSide, vertexShader: 'attribute float al;varying float a;void main(){a=al;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}', fragmentShader: 'varying float a;void main(){gl_FragColor=vec4(vec3(.80,.84,.90),a);}' })); this.mesh.frustumCulled = false; this.mesh.renderOrder = 6; scene.add(this.mesh)
+    this.mesh = new T.Mesh(g, new T.ShaderMaterial({ transparent: true, depthWrite: false, side: T.DoubleSide, vertexShader: 'attribute float al;varying float a;void main(){a=al;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}', fragmentShader: 'varying float a;void main(){gl_FragColor=vec4(vec3(.80,.84,.90),a);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}' })); this.mesh.frustumCulled = false; this.mesh.renderOrder = 6; scene.add(this.mesh)
   }
   update(v: SoldierView, dt: number) {
     this.time += dt; const up = new T.Vector3(0, 1, 0).applyQuaternion(v.sword.quaternion), a = v.sword.position.clone().addScaledVector(up, .45), b = v.sword.position.clone().addScaledVector(up, 1.0)

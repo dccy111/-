@@ -1,7 +1,8 @@
 import * as T from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { Obstacle } from './fighter'
-import { tex } from './materials'
+import { noiseTex, tex } from './materials'
+import { QUALITY, Level } from './perf'
 export const BOUND = 11.5
 export const SUN = new T.Vector3(-.72, .50, -.42).normalize()
 const V = (x = 0, y = 0, z = 0) => new T.Vector3(x, y, z), UP = V(0, 1, 0)
@@ -132,8 +133,15 @@ function sky() {
     #include <colorspace_fragment>
     }` }))
 }
+/** 낮음·보통 화질(LITE)에서는 무광 재질의 주변 반사를 하늘·땅 두 색의 근사로 바꾼다 */
+const IBL = (extra = '') => `#ifdef LITE
+  irradiance += PI*mix(vec3(.080,.068,.055),vec3(.43,.46,.49),inverseTransformDirection(geometryNormal,viewMatrix).y*.5+.5);${extra}
+#else
+  #include <lights_fragment_maps>
+#endif`
+const lite = <M extends T.MeshStandardMaterial>(m: M) => { m.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <lights_fragment_maps>', IBL()) }; m.customProgramCacheKey = () => 'lite'; return m }
 export async function buildWorld(scene: T.Scene, R: T.WebGLRenderer) {
-  const obs: Obstacle[] = [], fires: T.Vector3[] = [], smoke: T.Vector3[] = [], B = new Batch(), D = 'textures/', wind = { value: 0 }
+  const still: T.Object3D[] = [], obs: Obstacle[] = [], fires: T.Vector3[] = [], smoke: T.Vector3[] = [], B = new Batch(), D = 'textures/', wind = { value: 0 }
   castle(B, obs)
   const F = { smoke }; house(B, 17.2, 7.5, -Math.PI / 2 + .12, 7.2, 4.8, 2.7, 2.7, F, true); house(B, 17.6, -2.6, -Math.PI / 2 - .06, 6.4, 4.6, 2.6, 2.5, F); house(B, 15.5, -13.5, -Math.PI / 4, 7.0, 4.8, 2.7, 2.7, F, true); house(B, -20.5, 10.2, Math.PI / 2 - .25, 6.2, 4.4, 2.5, 2.5, F); house(B, -13.5, -19, .5, 6.5, 4.6, 2.6, 2.6, F)
   const forge = shed(B, -14.6, 1.6, Math.PI / 2 - .05); fires.push(forge, brazier(B, 3.6, 12.4), brazier(B, -3.6, 12.4)); obs.push({ x: 3.6, z: 12.4, r: .4 }, { x: -3.6, z: 12.4, r: .4 })
@@ -148,37 +156,51 @@ export async function buildWorld(scene: T.Scene, R: T.WebGLRenderer) {
   const ch = B.at(-34, 1, -58, .5); ch.box('stone', 7, 7, 16, 0, 3.5, 0); { const s = new T.Shape(); s.moveTo(-4, 0); s.lineTo(4, 0); s.lineTo(0, 5.5); ch.add('thatch', new T.ExtrudeGeometry(s, { depth: 16.4, bevelEnabled: false }).translate(0, 7, -8.2), { tint: .6 }) } ch.box('stone', 5, 15, 5, 0, 7.5, 10); ch.add('thatch', new T.ConeGeometry(3.6, 9, 4).rotateY(Math.PI / 4).translate(0, 19.5, 10), { tint: .5 })
   for (const [x, z, r] of [[14, -52, .3], [26, -48, -.4], [-8, -60, 1]]) house(B, x, z, r, 7, 5, 2.7, 2.9, { smoke: [] })
 
-  const std = (n: string, o: T.MeshStandardMaterialParameters = {}) => new T.MeshStandardMaterial({ map: tex(D + n + '_c.jpg', true), normalMap: tex(D + n + '_n.jpg'), roughnessMap: tex(D + n + '_r.jpg'), roughness: 1, vertexColors: true, ...o })
+  const std = (n: string, o: T.MeshStandardMaterialParameters = {}) => lite(new T.MeshStandardMaterial({ map: tex(D + n + '_c.jpg', true), normalMap: tex(D + n + '_n.jpg'), roughnessMap: tex(D + n + '_r.jpg'), roughness: 1, vertexColors: true, ...o }))
   const M: Record<Mat, T.Material> = { stone: std('stone', { normalScale: new T.Vector2(1.3, 1.3), color: 0xf4ead8 }), plaster: std('plaster', { color: 0xe8dcc6 }), timber: std('timber', { color: 0xb9a894 }), thatch: std('thatch', { side: T.DoubleSide, normalScale: new T.Vector2(1.3, 1.3) }), hay: std('hay'), iron: new T.MeshStandardMaterial({ map: tex(D + 'steel_c.jpg', true), roughnessMap: tex(D + 'steel_r.jpg'), color: 0x6a6460, metalness: .85, roughness: 1.3, vertexColors: true }), cloth: new T.MeshStandardMaterial() }
-  for (const [k, l] of B.parts) { const m = new T.Mesh(mergeGeometries(l)!, M[k]); m.castShadow = m.receiveShadow = true; m.matrixAutoUpdate = false; scene.add(m) }
+  for (const [k, l] of B.parts) { const m = new T.Mesh(mergeGeometries(l)!, M[k]); m.castShadow = m.receiveShadow = true; m.matrixAutoUpdate = false; still.push(m); scene.add(m) }
 
   // --- 땅
   const hill = (x: number, z: number) => { const r = Math.hypot(x, z), k = smooth(r, 30, 120); return k * (9 * Math.sin(x * .021 + 1) * Math.cos(z * .025) + 7 * Math.sin(x * .045 + z * .03) + 9) + smooth(r, 13.5, 24) * (.12 * Math.sin(x * .9) * Math.cos(z * .8)) }
   const gg = new T.PlaneGeometry(420, 420, 140, 140).rotateX(-Math.PI / 2), gp = gg.attributes.position; for (let i = 0; i < gp.count; i++) { const w = (v: number) => Math.sign(v) * Math.pow(Math.abs(v) / 210, 1.7) * 210, x = w(gp.getX(i)), z = w(gp.getZ(i)); gp.setXYZ(i, x, hill(x, z), z) } gg.computeVertexNormals(); const gu = gg.attributes.uv; for (let i = 0; i < gu.count; i++) gu.setXY(i, gp.getX(i) / 4, gp.getZ(i) / 4)
   const ground = new T.MeshStandardMaterial({ map: tex(D + 'mud_c.jpg', true), normalMap: tex(D + 'mud_n.jpg'), roughnessMap: tex(D + 'mud_r.jpg'), roughness: 1, normalScale: new T.Vector2(1.5, 1.5) })
+  // 풀·웅덩이·젖은 곳의 분포는 한 번만 계산해 텍스처로 굽는다
+  const AREA = 96, mask = new T.WebGLRenderTarget(1024, 1024, { generateMipmaps: true, minFilter: T.LinearMipmapLinearFilter, depthBuffer: false }); mask.texture.anisotropy = 4
+  { const c = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1), sc = new T.Scene(), m = new T.ShaderMaterial({ depthTest: false, vertexShader: `varying vec2 vW;void main(){vW=(uv-.5)*${AREA}.;gl_Position=vec4(position.xy,0.,1.);}`, fragmentShader: `varying vec2 vW;${NOISE}void main(){float n=fbm(vW*.55),r=length(vW),path=smoothstep(3.6,1.6,abs(vW.x+sin(vW.y*.13)*1.6+n))*step(vW.y,0.),k=smoothstep(.42,.60,n+smoothstep(9.,17.,r)*.42-.22-path*.6),w=fbm(vW*.42+31.);gl_FragColor=vec4(k,smoothstep(.60,.70,w)*(1.-k)*smoothstep(17.,13.,r),smoothstep(.52,.62,w)*(1.-k),1.);}` }); sc.add(new T.Mesh(new T.PlaneGeometry(2, 2), m)); R.setRenderTarget(mask); R.render(sc, c); R.setRenderTarget(null); m.dispose() }
   ground.onBeforeCompile = s => {
-    s.uniforms.gMap = { value: tex(D + 'grass_c.jpg', true) }; s.uniforms.gNor = { value: tex(D + 'grass_n.jpg') }
+    s.uniforms.gMap = { value: tex(D + 'grass_c.jpg', true) }; s.uniforms.gNor = { value: tex(D + 'grass_n.jpg') }; s.uniforms.gMask = { value: mask.texture }; s.uniforms.uNoise = { value: noiseTex }
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vW;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvW=position.xz;')
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec2 vW;uniform sampler2D gMap,gNor;float gK,gP;${NOISE}`)
-      .replace('#include <map_fragment>', `{float n=fbm(vW*.55),r=length(vW),path=smoothstep(3.6,1.6,abs(vW.x+sin(vW.y*.13)*1.6+n))*step(vW.y,0.);gK=smoothstep(.42,.60,n+smoothstep(9.,17.,r)*.42-.22-path*.6);vec3 a=mix(texture2D(map,vMapUv).rgb,texture2D(map,vMapUv.yx*.37+.3).rgb,.45),b=mix(texture2D(gMap,vMapUv*1.7).rgb,texture2D(gMap,vMapUv.yx*.31).rgb,.4);
-        gP=smoothstep(.60,.70,fbm(vW*.42+31.))*(1.-gK)*smoothstep(17.,13.,r);a*=1.-.10*fbm(vW*2.3);a=mix(a,a*.42,smoothstep(.52,.62,fbm(vW*.42+31.))*(1.-gK));vec3 far=mix(vec3(.105,.115,.05),vec3(.15,.12,.06),smoothstep(.4,.6,fbm(vW*.035)));diffuseColor.rgb*=mix(a*.92,mix(b*(.6+.7*n),far,smoothstep(25.,70.,r)),gK);}`)
-      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor=mix(mix(max(roughnessFactor,.62),.95,gK),.08,gP);')
-      .replace('#include <normal_fragment_maps>', `{vec3 m=texture2D(normalMap,vNormalMapUv).xyz*2.-1.,g=texture2D(gNor,vNormalMapUv*1.7).xyz*2.-1.;m=mix(m,g,gK);m.xy*=normalScale*(1.-gP);normal=normalize(tbn*m);}`)
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec2 vW;uniform sampler2D gMap,gNor,gMask,uNoise;float gK,gP;')
+      .replace('#include <map_fragment>', `{float r=length(vW),n=texture2D(uNoise,vW*.034).r;vec4 k=texture2D(gMask,vW/${AREA}.+.5);gK=mix(k.r,1.,smoothstep(34.,46.,r));gP=k.g;
+        #ifdef LITE
+        vec3 a=texture2D(map,vMapUv).rgb,b=texture2D(gMap,vMapUv*1.7).rgb;
+        #else
+        vec3 a=mix(texture2D(map,vMapUv).rgb,texture2D(map,vMapUv.yx*.37+.3).rgb,.45),b=mix(texture2D(gMap,vMapUv*1.7).rgb,texture2D(gMap,vMapUv.yx*.31).rgb,.4);
+        #endif
+        a*=mix(.95,.40,k.b*step(r,46.));
+        vec3 far=mix(vec3(.105,.115,.05),vec3(.15,.12,.06),smoothstep(.4,.6,texture2D(uNoise,vW*.0022).g));diffuseColor.rgb*=mix(a*.92,mix(b*(.6+.7*n),far,smoothstep(25.,70.,r)),gK);}`)
+      .replace('#include <roughnessmap_fragment>', '#ifdef LITE\nfloat roughnessFactor=.85;\n#else\n#include <roughnessmap_fragment>\n#endif\nroughnessFactor=mix(mix(max(roughnessFactor,.62),.95,gK),.08,gP);')
+      .replace('#include <normal_fragment_maps>', `{vec3 m=texture2D(normalMap,vNormalMapUv).xyz*2.-1.;
+#ifndef LITE
+vec3 g=texture2D(gNor,vNormalMapUv*1.7).xyz*2.-1.;m=mix(m,g,gK);
+#endif
+m.xy*=normalScale*(1.-gP);normal=normalize(tbn*m);}`).replace('#include <lights_fragment_maps>', IBL('if(gP>.02)radiance+=getIBLRadiance(geometryViewDir,geometryNormal,material.roughness);'))
   }
-  const gm = new T.Mesh(gg, ground); gm.receiveShadow = true; scene.add(gm)
+  const gm = new T.Mesh(gg, ground); gm.receiveShadow = true; gm.renderOrder = 1; // 다른 물체에 가려진 땅은 그리지 않는다
+  scene.add(gm)
   // --- 풀포기와 흩어진 지푸라기
   const blade = () => { const P: number[] = [], C: number[] = []; for (let i = 0; i < 11; i++) { const a = rnd(0, 6.28), r = rnd(0, .10), h = rnd(.10, .30), l = rnd(.03, .15), x = Math.cos(a) * r, z = Math.sin(a) * r, w = .006, c = rnd(.7, 1.2); P.push(x - w, 0, z, x + w, 0, z, x + Math.cos(a) * l, h, z + Math.sin(a) * l); for (const k of [.35, .35, 1]) C.push(.20 * c * k, .21 * c * k, .085 * c * k) } const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(P, 3)); g.setAttribute('color', new T.Float32BufferAttribute(C, 3)); g.setAttribute('normal', new T.Float32BufferAttribute(P.map((_, i) => i % 3 === 1 ? 1 : 0), 3)); return g }
   const sway = (m: T.MeshStandardMaterial, k: string) => { m.onBeforeCompile = s => { s.uniforms.uT = wind; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nuniform float uT;').replace('#include <begin_vertex>', `#include <begin_vertex>\n${k}`) }; m.customProgramCacheKey = () => k; return m }
-  const N = 5200, gr = new T.InstancedMesh(blade(), sway(new T.MeshStandardMaterial({ vertexColors: true, side: T.DoubleSide, roughness: .9 }), 'transformed.x+=sin(uT*1.8+instanceMatrix[3].x*1.3+instanceMatrix[3].z)*.10*position.y;'), N), o = new T.Object3D(); for (let i = 0; i < N; i++) { const a = rnd(0, 6.283), r = i % 5 ? Math.sqrt(rnd(.16, 1)) * 29 : rnd(9.5, 13); o.position.set(Math.sin(a) * r, 0, Math.cos(a) * r); o.position.y = hill(o.position.x, o.position.z); o.rotation.y = rnd(0, 6.28); o.scale.setScalar(rnd(.6, 1.5) * (r < 11 ? .6 : 1)); if (Math.abs(o.position.x) < 3 && o.position.z < 0 || o.position.z > 16) o.scale.setScalar(.001); o.updateMatrix(); gr.setMatrixAt(i, o.matrix) } gr.receiveShadow = true; scene.add(gr)
+  const N = 5200, order = 7919, gr = new T.InstancedMesh(blade(), sway(new T.MeshStandardMaterial({ vertexColors: true, side: T.DoubleSide, roughness: .9 }), 'transformed.x+=sin(uT*1.8+instanceMatrix[3].x*1.3+instanceMatrix[3].z)*.10*position.y;'), N), o = new T.Object3D(); for (let i = 0; i < N; i++) { const a = rnd(0, 6.283), r = i % 5 ? Math.sqrt(rnd(.16, 1)) * 29 : rnd(9.5, 13); o.position.set(Math.sin(a) * r, 0, Math.cos(a) * r); o.position.y = hill(o.position.x, o.position.z); o.rotation.y = rnd(0, 6.28); o.scale.setScalar(rnd(.6, 1.5) * (r < 11 ? .6 : 1)); if (Math.abs(o.position.x) < 3 && o.position.z < 0 || o.position.z > 16) o.scale.setScalar(.001); o.updateMatrix(); gr.setMatrixAt(i * order % N, o.matrix) } gr.receiveShadow = true; scene.add(gr)
   const st = new T.InstancedMesh(new T.BoxGeometry(.005, .003, .17), new T.MeshStandardMaterial({ color: 0x9a8452, roughness: .9 }), 900); for (let i = 0; i < 900; i++) { const a = rnd(0, 6.28), k = i % 3, c = [[0, 0, 12], [11, -8, 4], [10, 6, 3.4]][k], r = Math.sqrt(rnd()) * c[2]; o.scale.setScalar(rnd(.6, 1.4)); o.position.set(c[0] + Math.sin(a) * r, .006, c[1] + Math.cos(a) * r); o.rotation.set(rnd(-.05, .05), rnd(0, 6.28), 0); o.updateMatrix(); st.setMatrixAt(i, o.matrix) } st.receiveShadow = true; scene.add(st)
   // --- 나무
   const spots = [[-19, -9, 1.25], [-22, 1, 1.05], [23, -18, 1.3], [4, -32, 1.35], [-26, -24, 1.4], [30, 2, 1.2], [-34, 8, 1.3], [18, -36, 1.2], [-14, -40, 1.3], [36, -30, 1.5], [-44, -20, 1.5], [-3, -48, 1.3], [44, -8, 1.4], [30, -52, 1.6], [-50, -44, 1.6], [-22, -52, 1.2]], bark = new T.MeshStandardMaterial({ map: tex(D + 'timber_c.jpg', true), normalMap: tex(D + 'timber_n.jpg'), color: 0x8a7c6c, roughness: .95 })
-  for (let v = 0; v < 3; v++) { const l = spots.filter((_, i) => i % 3 === v), m = new T.InstancedMesh(tree(11 + v * 5), bark, l.length); l.forEach(([x, z, s], i) => { o.position.set(x, hill(x, z) - .1, z); o.rotation.set(0, i * 2 + v, 0); o.scale.setScalar(s); o.updateMatrix(); m.setMatrixAt(i, o.matrix) }); m.castShadow = true; m.frustumCulled = false; scene.add(m) }
+  for (let v = 0; v < 3; v++) { const l = spots.filter((_, i) => i % 3 === v), m = new T.InstancedMesh(tree(11 + v * 5), bark, l.length); l.forEach(([x, z, s], i) => { o.position.set(x, hill(x, z) - .1, z); o.rotation.set(0, i * 2 + v, 0); o.scale.setScalar(s); o.updateMatrix(); m.setMatrixAt(i, o.matrix) }); m.castShadow = true; still.push(m); m.frustumCulled = false; scene.add(m) }
   // --- 깃발
   const flag = canvas(256, 512, c => { const hg = (x: number, y: number, a: string) => { c.fillStyle = a; c.fillRect(x, y, 128, 256) }; hg(0, 0, '#7d1a16'); hg(128, 256, '#7d1a16'); hg(128, 0, '#b8913c'); hg(0, 256, '#b8913c'); const tw = (x: number, y: number, a: string) => { c.fillStyle = a; c.fillRect(x - 26, y + 20, 52, 58); for (const k of [-32, -7, 18]) c.fillRect(x + k, y, 15, 26); c.fillStyle = '#1c130c'; c.fillRect(x - 6, y + 46, 12, 32) }; tw(64, 90, '#c9a24a'); tw(192, 346, '#c9a24a'); tw(192, 90, '#7d1a16'); tw(64, 346, '#7d1a16'); c.globalAlpha = .16; for (let i = 0; i < 900; i++) { c.fillStyle = i % 2 ? '#000' : '#a98'; c.fillRect(Math.random() * 256, Math.random() * 512, 3, Math.random() * 60) } })
-  const banner = (x: number, y: number, z: number, ry: number, w: number, h: number, side: boolean) => { const g = new T.PlaneGeometry(w, h, 12, 18).translate(side ? w / 2 : 0, -h / 2, 0), k = side ? 'float q=position.x;' : 'float q=-position.y*.45;', m = sway(new T.MeshStandardMaterial({ map: flag, normalMap: tex(D + 'linen_n.jpg', false, 3), side: T.DoubleSide, roughness: .92 }), k + 'transformed.z+=sin(position.x*3.+position.y*1.6-uT*3.4)*.10*q;transformed.y-=q*q*.05;'); const f = new T.Mesh(g, m); f.position.set(x, y, z); f.rotation.y = ry; f.castShadow = f.receiveShadow = true; scene.add(f) }
+  const banner = (x: number, y: number, z: number, ry: number, w: number, h: number, side: boolean) => { const g = new T.PlaneGeometry(w, h, 12, 18).translate(side ? w / 2 : 0, -h / 2, 0), k = side ? 'float q=position.x;' : 'float q=-position.y*.45;', m = sway(new T.MeshStandardMaterial({ map: flag, normalMap: tex(D + 'linen_n.jpg', false, 3), side: T.DoubleSide, roughness: .92 }), k + 'transformed.z+=sin(position.x*3.+position.y*1.6-uT*3.4)*.10*q;transformed.y-=q*q*.05;'); const f = new T.Mesh(g, m); f.position.set(x, y, z); f.rotation.y = ry; f.castShadow = f.receiveShadow = true; still.push(f); scene.add(f) }
   for (const s of [-1, 1]) banner(s * 2.62, 8.2, 16.62, 0, 1.15, 3.1, false); banner(-14, 6.9, 17.38, 0, 1.3, 3.4, false); banner(14, 6.9, 17.38, 0, 1.3, 3.4, false)
-  { const P = new Batch(); for (const [x, y, z, h] of [[4.9, 11.4, 17.7, 4], [-4.9, 11.4, 17.7, 4], [-8, 0, 12.8, 5]]) { P.beam(V(x, y, z), V(x, y + h, z), .09, .09, { round: true }); banner(x + .05, y + h - .05, z, .5, 1.7, 1.1, true) } const m = new T.Mesh(mergeGeometries(P.parts.get('timber')!)!, M.timber); m.castShadow = true; scene.add(m) }
+  { const P = new Batch(); for (const [x, y, z, h] of [[4.9, 11.4, 17.7, 4], [-4.9, 11.4, 17.7, 4], [-8, 0, 12.8, 5]]) { P.beam(V(x, y, z), V(x, y + h, z), .09, .09, { round: true }); banner(x + .05, y + h - .05, z, .5, 1.7, 1.1, true) } const m = new T.Mesh(mergeGeometries(P.parts.get('timber')!)!, M.timber); m.castShadow = true; still.push(m); scene.add(m) }
   // --- 불꽃
   const fm = new T.ShaderMaterial({ transparent: true, depthWrite: false, blending: T.AdditiveBlending, uniforms: { uT: wind }, vertexShader: 'uniform float uT;varying vec2 u;varying float s;void main(){u=uv;s=instanceMatrix[3].x*3.;vec4 m=viewMatrix*vec4(instanceMatrix[3].xyz,1.);m.xy+=vec2(position.x*.62,position.y*.95+.36)*instanceMatrix[0].x;gl_Position=projectionMatrix*m;}', fragmentShader: `uniform float uT;varying vec2 u;varying float s;${NOISE}void main(){vec2 p=u;p.x+=(fbm(vec2(p.x*3.+s,p.y*2.6-uT*2.6))-.48)*.55*p.y;float w=mix(.36,.02,pow(p.y,.8)),a=smoothstep(w,w*.25,abs(p.x-.5))*smoothstep(0.,.10,p.y);a*=smoothstep(.12,.62,fbm(vec2(p.x*5.+s,p.y*3.5-uT*3.4))+.62-p.y*.75);vec3 c=mix(vec3(2.6,.55,.06),vec3(4.2,2.3,.75),smoothstep(.25,.95,a*(1.15-p.y)));gl_FragColor=vec4(c*a,a);
   #include <tonemapping_fragment>
@@ -187,6 +209,6 @@ export async function buildWorld(scene: T.Scene, R: T.WebGLRenderer) {
   const lamps = fires.map((p, i) => { const l = new T.PointLight(0xff8a3c, 9, 9, 1.8); l.position.copy(p).add(V(i ? 0 : .5, .5, 0)); scene.add(l); return l })
   // --- 하늘과 반사: 금속에 실제 주변 색이 비친다
   const dome = sky(), es = new T.Scene(), d2 = sky(); es.add(d2, new T.Mesh(new T.CircleGeometry(290, 32).rotateX(-Math.PI / 2).translate(0, -1.4, 0), new T.MeshBasicMaterial({ color: new T.Color(.085, .068, .048) }))); { const w = new T.Mesh(new T.CylinderGeometry(24, 24, 7, 40, 1, true, -1.2, 2.4).translate(0, 2, 0), new T.MeshBasicMaterial({ color: new T.Color(.15, .135, .115), side: T.BackSide })); es.add(w) }
-  const pm = new T.PMREMGenerator(R), tm = R.toneMapping; R.toneMapping = T.NoToneMapping; scene.environment = pm.fromScene(es, .015, .1, 400).texture; R.toneMapping = tm; pm.dispose(); dome.frustumCulled = false; dome.renderOrder = -1; scene.add(dome); scene.fog = new T.FogExp2(HAZE, .0115)
-  return { obs, fires, smoke, update(t: number, _dt: number) { wind.value = t; (dome.material as T.ShaderMaterial).uniforms.t.value = t; lamps.forEach((l, i) => l.intensity = 8 + Math.sin(t * 13 + i * 5) * 1.3 + Math.sin(t * 23.7 + i) * 1.1 + Math.sin(t * 5.1) * .8) } }
+  const pm = new T.PMREMGenerator(R), tm = R.toneMapping; R.toneMapping = T.NoToneMapping; scene.environment = pm.fromScene(es, .015, .1, 400).texture; R.toneMapping = tm; pm.dispose(); { const rt = new T.WebGLCubeRenderTarget(1024, { type: T.HalfFloatType }), cc = new T.CubeCamera(.1, 400, rt), sc = new T.Scene(); sc.add(dome); R.toneMapping = T.NoToneMapping; cc.update(R, sc); R.toneMapping = tm; scene.background = rt.texture } scene.fog = new T.FogExp2(HAZE, .0115)
+  return { obs, fires, smoke, still, quality(l: Level) { const Q = QUALITY[l]; gr.count = Math.floor(N * Q.grass); for (const m of [ground, M.stone, M.plaster, M.timber, M.thatch, M.hay]) { if (l !== 'high') m.defines!.LITE = ''; else delete m.defines!.LITE; m.needsUpdate = true } lamps.forEach((l, i) => l.visible = i < Q.lamps) }, update(t: number, _dt: number) { wind.value = t; lamps.forEach((l, i) => l.intensity = 8 + Math.sin(t * 13 + i * 5) * 1.3 + Math.sin(t * 23.7 + i) * 1.1 + Math.sin(t * 5.1) * .8) } }
 }

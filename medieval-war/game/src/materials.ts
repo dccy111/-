@@ -4,17 +4,20 @@ export const asset = (f: string): string => (globalThis as { ASSETS?: Record<str
 const loader = new T.TextureLoader(), cache = new Map<string, T.Texture>()
 export function tex(file: string, srgb = false, repeat = 1, flipY = true) {
   const k = [file, srgb, repeat, flipY].join(); let t = cache.get(k); if (t) return t
-  t = loader.load(asset(file)); t.wrapS = t.wrapT = T.RepeatWrapping; t.repeat.setScalar(repeat); t.anisotropy = 8; t.flipY = flipY; if (srgb) t.colorSpace = T.SRGBColorSpace; cache.set(k, t); return t
+  t = loader.load(asset(file)); t.wrapS = t.wrapT = T.RepeatWrapping; t.repeat.setScalar(repeat); t.anisotropy = 4; t.flipY = flipY; if (srgb) t.colorSpace = T.SRGBColorSpace; cache.set(k, t); return t
 }
 export interface Grime { blood: { value: number }; mud: { value: number }; legs?: { value: T.Vector4[] } }
-const NOISE = `
-float h3(vec3 p){p=fract(p*.3183099+.1);p*=17.;return fract(p.x*p.y*p.z*(p.x+p.y+p.z));}
-float n3(vec3 x){vec3 i=floor(x),f=fract(x);f=f*f*(3.-2.*f);return mix(mix(mix(h3(i),h3(i+vec3(1,0,0)),f.x),mix(h3(i+vec3(0,1,0)),h3(i+vec3(1,1,0)),f.x),f.y),mix(mix(h3(i+vec3(0,0,1)),h3(i+vec3(1,0,1)),f.x),mix(h3(i+vec3(0,1,1)),h3(i+vec3(1,1,1)),f.x),f.y),f.z);}
-float fb(vec3 p){return .5*n3(p)+.3*n3(p*2.1)+.2*n3(p*4.3);}`
+/** 미리 구워 둔 타일링 잡음(가로 16칸). 픽셀마다 잡음을 계산하지 않기 위해 쓴다 */
+export const noiseTex = (() => {
+  const N = 256, d = new Uint8Array(N * N * 4); let s = 77; const r = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296 }
+  const layer = (c: number) => { const g = Array.from({ length: c * c }, r); return (x: number, y: number) => { const u = x / N * c, v = y / N * c, i = Math.floor(u), j = Math.floor(v), f = u - i, h = v - j, a = f * f * (3 - 2 * f), b = h * h * (3 - 2 * h), q = (m: number, n: number) => g[(n % c) * c + m % c]; return (q(i, j) * (1 - a) + q(i + 1, j) * a) * (1 - b) + (q(i, j + 1) * (1 - a) + q(i + 1, j + 1) * a) * b } }
+  for (let k = 0; k < 4; k++) { const A = layer(16), B = layer(32), C = layer(64); for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) d[(y * N + x) * 4 + k] = 255 * Math.min(1, Math.max(0, .5 + (.5 * A(x, y) + .3 * B(x, y) + .2 * C(x, y) - .5) * 1.12)) }
+  const t = new T.DataTexture(d, N, N); t.wrapS = t.wrapT = T.RepeatWrapping; t.magFilter = T.LinearFilter; t.minFilter = T.LinearMipmapLinearFilter; t.generateMipmaps = true; t.needsUpdate = true; return t
+})()
 /** 싸울수록 쌓이는 진흙과 피. 기준 자세의 좌표를 써서 몸에 붙어 있다 */
 export function grime(m: T.MeshStandardMaterial, g: Grime, blade = false, skirt = 0, hide = '') {
   m.onBeforeCompile = s => {
-    s.uniforms.uBlood = g.blood; s.uniforms.uMud = g.mud
+    s.uniforms.uNoise = { value: noiseTex }; s.uniforms.uBlood = g.blood; s.uniforms.uMud = g.mud
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vRest;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvRest=position;')
     if (skirt && g.legs) {
       // 옷자락이 허벅지를 뚫지 않게 다리 캡슐 밖으로 민다
@@ -22,10 +25,10 @@ export function grime(m: T.MeshStandardMaterial, g: Grime, blade = false, skirt 
       s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nuniform vec4 uLeg[4];').replace('#include <skinning_vertex>', `#include <skinning_vertex>
       if(position.y<1.0&&abs(position.x)<.36)for(int i=0;i<2;i++){vec3 a=uLeg[i*2].xyz,b=uLeg[i*2+1].xyz,d=b-a;float t=clamp(dot(transformed-a,d)/dot(d,d),0.,1.15);vec3 q=transformed-a-d*t;float l=max(length(q),1e-4),r=mix(uLeg[i*2].w,uLeg[i*2+1].w,min(t,1.))+${skirt.toFixed(3)},h=clamp(.5+.5*(r-l)/.03,0.,1.);transformed+=q/l*(mix(l,r,h)+.03*h*(1.-h)-l)*smoothstep(1.,.9,position.y);}`)
     }
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vRest;uniform float uBlood,uMud;float gB,gM;${NOISE}`)
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vRest;uniform sampler2D uNoise;uniform float uBlood,uMud;float gB,gM;`)
       .replace('#include <color_fragment>', `#include <color_fragment>
       ${hide}
-      { float a=fb(vRest*11.),b=fb(vRest*34.+7.);
+      { vec4 n1=texture2D(uNoise,vRest.xy*.69),n2=texture2D(uNoise,vRest.zy*.69+.37);float a=(n1.r+n2.g)*.5,b=(texture2D(uNoise,vRest.xy*2.1).b+texture2D(uNoise,vRest.zy*2.1+.2).a)*.5;a=.5+(a-.5)*1.35;b=.5+(b-.5)*1.35;
         gM=${blade ? '0.' : 'smoothstep(.0,.16,(a*.55+b*.45)-.62+(uMud*.42+.20)*smoothstep(.95,.05,vRest.y)+uMud*.05)'};
         gB=smoothstep(.0,.05,(a*.7+b*.3)-(1.-uBlood*${blade ? '.72' : '.42'}));
         diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.085,.060,.038)*(.7+.6*b),gM*.88);
