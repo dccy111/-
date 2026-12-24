@@ -1,8 +1,10 @@
 import * as T from 'three'
+/** 단일 HTML 판에서는 에셋이 파일 안에 들어 있다(tools/pack_single.mjs) */
+export const asset = (f: string): string => (globalThis as { ASSETS?: Record<string, string> }).ASSETS?.[f] ?? f
 const loader = new T.TextureLoader(), cache = new Map<string, T.Texture>()
 export function tex(file: string, srgb = false, repeat = 1, flipY = true) {
   const k = [file, srgb, repeat, flipY].join(); let t = cache.get(k); if (t) return t
-  t = loader.load(file); t.wrapS = t.wrapT = T.RepeatWrapping; t.repeat.setScalar(repeat); t.anisotropy = 8; t.flipY = flipY; if (srgb) t.colorSpace = T.SRGBColorSpace; cache.set(k, t); return t
+  t = loader.load(asset(file)); t.wrapS = t.wrapT = T.RepeatWrapping; t.repeat.setScalar(repeat); t.anisotropy = 8; t.flipY = flipY; if (srgb) t.colorSpace = T.SRGBColorSpace; cache.set(k, t); return t
 }
 export interface Grime { blood: { value: number }; mud: { value: number }; legs?: { value: T.Vector4[] } }
 const NOISE = `

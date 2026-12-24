@@ -3,13 +3,13 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { clone } from 'three/addons/utils/SkeletonUtils.js'
 import { ArmorKind, ARMOR, LONGSWORD } from './data'
 import { Fighter } from './fighter'
-import { Grime, soldierMaterials } from './materials'
+import { Grime, asset, soldierMaterials } from './materials'
 import { makeSword } from './sword'
 import { RestBone, restFromGLB } from './rig'
 
 export interface SoldierAsset { scene: T.Object3D; rest: RestBone[] }
 export async function loadSoldiers(): Promise<Record<ArmorKind, SoldierAsset>> {
-  const L = new GLTFLoader(), one = async (k: ArmorKind) => { const b = await (await fetch(`models/${ARMOR[k].model}.glb`)).arrayBuffer(); return { rest: restFromGLB(b), scene: (await L.parseAsync(b, '')).scene } }
+  const L = new GLTFLoader(), one = async (k: ArmorKind) => { const b = await (await fetch(asset(`models/${ARMOR[k].model}.glb`))).arrayBuffer(); return { rest: restFromGLB(b), scene: (await L.parseAsync(b, '')).scene } }
   const [light, heavy] = await Promise.all([one('light'), one('heavy')]); return { light, heavy }
 }
 /** 전투 계산 결과를 화면의 뼈대에 옮긴다 */
