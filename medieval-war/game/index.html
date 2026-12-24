@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>1471 결투장</title>
+<link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hurt"></div>
+<div id="hud" hidden>
+  <div id="foe"><span id="foeName"></span><i class="bar"><b id="foeHp"></b></i></div>
+  <div id="ret"><u data-d="over"></u><u data-d="left"></u><u data-d="right"></u><u data-d="thrust"></u></div>
+  <div id="me"><div id="wpn"></div><i class="bar hp"><b id="hp"></b></i><i class="bar st"><b id="st"></b></i></div>
+  <div id="score"></div><div id="msg"></div>
+</div>
+<pre id="dbg" hidden></pre>
+<main id="menu">
+  <h1>1471</h1><p class="sub">안뜰의 결투</p>
+  <fieldset><legend>갑옷</legend><label><input type="radio" name="armor" value="light" checked><span>경장 보병<small>빠르고 회피가 길다</small></span></label><label><input type="radio" name="armor" value="heavy"><span>중장 기사<small>판금이 칼날을 튕겨 낸다</small></span></label></fieldset>
+  <fieldset><legend>상대</legend><label><input type="radio" name="foe" value="light"><span>경장 보병</span></label><label><input type="radio" name="foe" value="heavy" checked><span>중장 기사</span></label></fieldset>
+  <fieldset><legend>난이도</legend><label><input type="radio" name="lv" value="easy"><span>쉬움</span></label><label><input type="radio" name="lv" value="normal" checked><span>보통</span></label><label><input type="radio" name="lv" value="hard"><span>어려움</span></label></fieldset>
+  <button id="go" disabled>불러오는 중</button>
+  <dl><dt>WASD</dt><dd>이동</dd><dt>Shift</dt><dd>질주</dd><dt>Space</dt><dd>회피</dd><dt>좌클릭</dt><dd>마우스를 움직인 방향으로 베기, 아래는 찌르기. 길게 누르면 강공격</dd><dt>우클릭</dt><dd>막기. 맞기 직전에 누르면 쳐내기</dd><dt>F1</dt><dd>개발 화면</dd></dl>
+  <details><summary>설정</summary><label>감도 <input id="sens" type="range" min="0.3" max="2.5" step="0.1" value="1"></label><label>음량 <input id="vol" type="range" min="0" max="1" step="0.05" value="0.8"></label><label>피 표현 <select id="blood"><option value="1">강함</option><option value=".4">약함</option><option value="0">끔</option></select></label><label>화면 흔들림 <input id="shake" type="checkbox" checked></label><label>그래픽 <select id="gfx"><option value="high">높음</option><option value="low">낮음</option></select></label></details>
+</main>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>

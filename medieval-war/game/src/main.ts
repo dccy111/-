@@ -1,0 +1,123 @@
+import * as T from 'three'
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
+import { EXRLoader } from 'three/addons/loaders/EXRLoader.js'
+import { ArmorKind, ARMOR, AttackDir, COMBAT, Difficulty, LONGSWORD, STEP } from './data'
+import { Brain } from './ai'
+import { Audio3 } from './audio'
+import { Clock } from './clock'
+import { Ev, Fighter, Input, noInput, separate } from './fighter'
+import { FX } from './fx'
+import { Physics } from './ragdoll'
+import { SoldierView, loadSoldiers } from './view'
+import { BOUND, buildWorld } from './world'
+
+const $ = <E extends HTMLElement>(id: string) => document.getElementById(id) as E, q = new URLSearchParams(location.search)
+const canvas = $<HTMLCanvasElement>('c'), R = new T.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' })
+R.shadowMap.enabled = true; R.shadowMap.type = T.PCFShadowMap; R.toneMapping = T.ACESFilmicToneMapping; R.toneMappingExposure = 1.0
+const scene = new T.Scene(), cam = new T.PerspectiveCamera(58, 1, .05, 400), sun = new T.DirectionalLight(0xffe0bd, 2.6), SUN = new T.Vector3(-.78, .52, -.20).normalize()
+scene.fog = new T.FogExp2(0xb6b4ae, .016); scene.background = new T.Color(0xb6b4ae); sun.castShadow = true; sun.shadow.mapSize.setScalar(2048); sun.shadow.bias = -.0002; sun.shadow.normalBias = .018
+Object.assign(sun.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, near: 1, far: 60 }); scene.add(sun, sun.target)
+const rt = new T.WebGLRenderTarget(1, 1, { type: T.HalfFloatType, samples: 4 }), comp = new EffectComposer(R, rt), bloom = new UnrealBloomPass(new T.Vector2(1, 1), .22, .5, .95); comp.addPass(new RenderPass(scene, cam)); comp.addPass(bloom); comp.addPass(new OutputPass())
+let low = false
+function size() { const w = innerWidth, h = innerHeight; R.setPixelRatio(low ? Math.min(devicePixelRatio, 1) * .8 : Math.min(devicePixelRatio, 1.5)); R.setSize(w, h, false); comp.setPixelRatio(R.getPixelRatio()); comp.setSize(w, h); cam.aspect = w / h; cam.updateProjectionMatrix() }
+addEventListener('resize', size); size()
+
+const fx = new FX(scene), snd = new Audio3(), phys = new Physics(), clock = new Clock()
+let assets: Awaited<ReturnType<typeof loadSoldiers>>, world: Awaited<ReturnType<typeof buildWorld>>, me: Fighter, foe: Fighter, vMe: SoldierView, vFoe: SoldierView, brain: Brain, autoBrain: Brain | null = null
+let playing = false, paused = false, score = [0, 0], yaw = 0, pitch = .08, mdx = 0, mdy = 0, dirNow: AttackDir = 'right', alt = false, hurtT = 0, slow = 0, slowScale = 1, dbg = false, time = 0
+const keys = new Set<string>(), press = { attack: null as AttackDir | null, hold: false, dodge: false, block: false }, choice = { armor: 'light' as ArmorKind, foe: 'heavy' as ArmorKind, lv: 'normal' as Difficulty }, camPos = new T.Vector3(), camAt = new T.Vector3()
+const respawn = { me: 0, foe: 0 }
+
+function make(team: number, kind: ArmorKind, name: string) { const f = new Fighter(name, kind, assets[kind].rest, team); f.mud = .12; return [f, new SoldierView(f, assets[kind], scene)] as const }
+function placeMe() { [me, vMe] = make(1, choice.armor, '나'); me.spawn(new T.Vector3(0, 0, -3.6), 0); yaw = 0; pitch = .08; if (autoBrain) autoBrain.me = me; camPos.set(0, 0, 0) }
+function placeFoe() { [foe, vFoe] = make(0, choice.foe, ARMOR[choice.foe].name); const p = new T.Vector3(0, 0, 3.8); if (me && p.distanceTo(me.pos) < 4) p.z = -5.5; foe.spawn(p, Math.atan2(me.pos.x - p.x, me.pos.z - p.z)); brain = new Brain(foe, choice.lv) }
+function reset() { for (const d of [...phys.dolls]) phys.remove(d); if (me && !vMe.ragdoll) vMe.dispose(); if (foe && !vFoe.ragdoll) vFoe.dispose(); score = [0, 0]; respawn.me = respawn.foe = 0; placeMe(); placeFoe(); updScore() }
+const updScore = () => ($('score').textContent = `${score[0]} : ${score[1]}`)
+
+function input(): Input {
+  if (!playing) return noInput(me.yaw)
+  if (autoBrain) return autoBrain.think(foe, STEP)
+  const k = (a: string) => +keys.has(a), I = noInput(yaw); I.mx = k('KeyA') - k('KeyD'); I.mz = k('KeyW') - k('KeyS'); I.sprint = keys.has('ShiftLeft'); I.block = press.block; I.attack = press.attack; I.hold = press.hold; I.dodge = press.dodge; press.attack = null; press.dodge = false
+  I.look = foe.alive && foe.pos.distanceTo(me.pos) < 7 ? foe.pos.clone().add(new T.Vector3(0, 1.55, 0)) : cam.position.clone().add(cam.getWorldDirection(new T.Vector3()).multiplyScalar(12))
+  // 공격할 때만 살짝 상대 쪽으로 몸을 맞춘다
+  if (foe.alive && me.state === 'windup') { const d = foe.pos.clone().sub(me.pos), a = Math.atan2(d.x, d.z) - yaw, w = Math.atan2(Math.sin(a), Math.cos(a)); if (d.length() < 3 && Math.abs(w) < .55) I.yaw = yaw + w * .7 }
+  return I
+}
+function events(E: Ev[]) {
+  for (const e of E) switch (e.t) {
+    case 'swing': snd.swing(e.a.rig.tip, e.heavy); break
+    case 'step': snd.step(e.pos, e.a.kind === 'heavy', e.hard); if (e.hard > .5) fx.mud(e.pos, 5); e.a.mud = Math.min(1, e.a.mud + .0022); break
+    case 'dodge': fx.dust(e.a.pos, 6); fx.mud(e.a.pos, 8); break
+    case 'block': snd.clash(e.point, e.heavy ? 1.2 : 1); fx.spark(e.point, e.a.pos.clone().sub(e.b.pos).setY(.8), e.heavy ? 42 : 26, 1); fx.kick(.45); break
+    case 'parry': snd.parry(e.point); fx.spark(e.point, new T.Vector3(0, 1, 0), 75, 1.5); fx.kick(.7); slow = .16; slowScale = .45; break
+    case 'hit': {
+      fx.hit(e.i); if (e.i.armor === 'plate') snd.plate(e.i.point, e.i.heavy); else snd.flesh(e.i.point, e.i.heavy); if (e.b === me) hurtT = 1
+      if (e.i.armor !== 'plate' || e.i.killed) e.a.wounds = Math.min(.55, e.a.wounds + .10)
+      if (e.i.killed) { const mine = e.b === me; phys.kill(mine ? vMe : vFoe, e.i.dir, e.i.point, e.i.heavy ? 1.4 : 1); snd.fall(e.b.pos, e.b.kind === 'heavy'); fx.dust(e.b.pos, 10); score[mine ? 1 : 0]++; updScore(); respawn[mine ? 'me' : 'foe'] = COMBAT.respawn; snd.horn(!mine); slow = .5; slowScale = .35 }
+    }
+  }
+}
+function step() {
+  const E: Ev[] = [], a = input(), b = brain.think(me, STEP); me.step(a, [foe], E); foe.step(b, [me], E); separate([me, foe], world.obs, BOUND); events(E); phys.step(); time += STEP
+  if (respawn.me > 0 && (respawn.me -= STEP) <= 0) { fx.drop(me); placeMe(); if (foe.alive && foe.pos.distanceTo(me.pos) < 4) me.pos.z = me.pos.z > 0 ? -7 : 5.5; me.spawn(me.pos.clone(), Math.atan2(foe.pos.x - me.pos.x, foe.pos.z - me.pos.z)); yaw = me.yaw }
+  if (respawn.foe > 0 && (respawn.foe -= STEP) <= 0) { fx.drop(foe); placeFoe() }
+  while (phys.dolls.length > 6) phys.remove(phys.dolls[0])
+}
+function camera(dt: number, a: number) {
+  const p = vMe.ragdoll ? vMe.bones[0].position.clone().setY(0) : new T.Vector3().lerpVectors(me.pos, me.pos, a), y = autoBrain ? me.yaw + Math.sin(time * .13) * .9 : yaw
+  const f = new T.Vector3(Math.sin(y), 0, Math.cos(y)), r = new T.Vector3(-f.z, 0, f.x), zoom = press.block ? 2.15 : 2.5
+  const want = p.clone().addScaledVector(f, -zoom * Math.cos(pitch)).addScaledVector(r, .62).add(new T.Vector3(0, 1.62 + Math.sin(pitch) * zoom, 0)); want.y = Math.max(.3, want.y); const l = Math.hypot(want.x, want.z); if (l > BOUND + 1.2) { want.x *= (BOUND + 1.2) / l; want.z *= (BOUND + 1.2) / l }
+  const at = p.clone().addScaledVector(f, 3).addScaledVector(r, .30).add(new T.Vector3(0, 1.42 - Math.sin(pitch) * 3, 0)); if (camPos.lengthSq() === 0) { camPos.copy(want); camAt.copy(at) }
+  const k = 1 - Math.exp(-16 * dt); camPos.lerp(want, k); camAt.lerp(at, 1 - Math.exp(-28 * dt)); cam.position.copy(camPos); cam.lookAt(camAt)
+  if (fx.shake > 0) { const s = fx.shake * fx.shake; cam.rotateZ(Math.sin(time * 90) * .014 * s); cam.rotateX(Math.sin(time * 113) * .011 * s); cam.rotateY(Math.cos(time * 97) * .009 * s) }
+  const run = T.MathUtils.smoothstep(me.vel.length(), 4, 6); cam.fov += (58 + run * 5 - (press.block ? 4 : 0) - cam.fov) * (1 - Math.exp(-7 * dt)); cam.updateProjectionMatrix()
+}
+let last = 0, fps = 60
+const dbgLines = new T.LineSegments(new T.BufferGeometry(), new T.LineBasicMaterial({ color: 0x4dff88, depthTest: false })); dbgLines.frustumCulled = false; dbgLines.renderOrder = 99; scene.add(dbgLines)
+function frame(now: number) {
+  const dt = Math.min((now - last) / 1000, .1); last = now; fps += (1 / Math.max(dt, .001) - fps) * .05; tick(dt); requestAnimationFrame(frame)
+}
+function tick(dt: number) {
+  let sdt = paused ? 0 : dt; if (slow > 0) { slow -= dt; sdt *= slowScale }
+  const a = clock.advance(sdt, step); vMe.update(a); vFoe.update(a); phys.apply(); vMe.legsUpdate(); vFoe.legsUpdate(); for (const d of phys.dolls) d.v.legsUpdate(); fx.trail(vMe, sdt); fx.trail(vFoe, sdt); fx.update(sdt); world.update(time, sdt); for (const p of world.fires) if (sdt && Math.random() < sdt * 5) fx.ember(p)
+  if (playing) camera(dt, a); else if (!shot) { const t = performance.now() / 14000; cam.position.set(Math.sin(t) * 1.3 - 1.5, 1.45, -6.1); cam.lookAt(-1.55, 1.12, 0); cam.fov = 45; cam.updateProjectionMatrix() }
+  const c = playing ? me.pos.clone().lerp(foe.pos, .4) : new T.Vector3(); sun.target.position.copy(c); sun.position.copy(c).addScaledVector(SUN, 30)
+  snd.ear.copy(cam.position); snd.right.setFromMatrixColumn(cam.matrixWorld, 0); hud(dt); comp.render(dt)
+}
+function hud(dt: number) {
+  if (!playing) return; hurtT = Math.max(0, hurtT - dt * 1.8); $('hurt').style.opacity = String(Math.min(1, hurtT * .8 + (me.hp < 35 ? .35 : 0))); $('hp').style.transform = `scaleX(${me.hp / 100})`; $('st').style.transform = `scaleX(${me.stamina / 100})`; $('foeHp').style.transform = `scaleX(${foe.hp / 100})`; $('foeName').textContent = foe.name; $('wpn').textContent = LONGSWORD.name + ' · ' + me.A.name
+  document.querySelectorAll<HTMLElement>('#ret u').forEach(u => u.classList.toggle('on', u.dataset.d === dirNow)); mdx *= Math.exp(-7 * dt); mdy *= Math.exp(-7 * dt)
+  const m = respawn.me > 0 ? (respawn.me > COMBAT.respawn - 2 ? '쓰러졌다' : `쓰러졌다<small>${Math.ceil(respawn.me)}초 뒤 합류<br>1 경장 보병 · 2 중장 기사 (현재: ${ARMOR[choice.armor].name})</small>`) : respawn.foe > 0 ? '승리<small>다음 상대가 온다</small>' : ''; if ($('msg').innerHTML !== m) $('msg').innerHTML = m
+  $('dbg').hidden = !dbg; dbgLines.visible = dbg
+  if (dbg) {
+    $('dbg').textContent = `FPS ${fps.toFixed(0)}  삼각형 ${(R.info.render.triangles / 1000).toFixed(0)}k\n` + [me, foe].map(f => `${f.name}  ${f.state} ${f.t.toFixed(2)}s  ${f.attack}${f.heavy ? '(강)' : ''}\n  체력 ${f.hp.toFixed(0)}  기력 ${f.stamina.toFixed(0)}  속도 ${f.vel.length().toFixed(2)} m/s  막기 ${f.blocking ? f.blockT.toFixed(2) : '-'}`).join('\n') + `\n거리 ${me.pos.distanceTo(foe.pos).toFixed(2)} m`
+    const P: number[] = []; for (const f of [me, foe]) if (f.alive) { for (const c of f.capsules()) for (let i = 0; i < 6; i++) { const o = new T.Vector3(Math.cos(i * 1.047) * c.r, 0, Math.sin(i * 1.047) * c.r); P.push(...c.a.clone().add(o).toArray(), ...c.b.clone().add(o).toArray()) } P.push(...f.rig.hilt.toArray(), ...f.rig.tip.toArray()) } dbgLines.geometry.setAttribute('position', new T.Float32BufferAttribute(P, 3))
+  }
+}
+function pick() { const ax = Math.abs(mdx), ay = Math.abs(mdy); if (Math.max(ax, ay) < 5) return; dirNow = ax > ay ? (mdx > 0 ? 'left' : 'right') : mdy < 0 ? 'over' : 'thrust' }
+addEventListener('keydown', e => { if (e.code === 'F1') { e.preventDefault(); dbg = !dbg } if (!playing) return; keys.add(e.code); if (e.code === 'Space') { e.preventDefault(); press.dodge = true } if (respawn.me > 0) { if (e.code === 'Digit1') choice.armor = 'light'; if (e.code === 'Digit2') choice.armor = 'heavy' } })
+addEventListener('keyup', e => keys.delete(e.code)); addEventListener('blur', () => keys.clear()); addEventListener('contextmenu', e => e.preventDefault())
+addEventListener('mousemove', e => { if (!playing || paused || document.pointerLockElement !== canvas) return; const s = .0021 * +$<HTMLInputElement>('sens').value; yaw -= e.movementX * s; pitch = T.MathUtils.clamp(pitch + e.movementY * s, -.45, .75); mdx += e.movementX; mdy += e.movementY; pick() })
+addEventListener('mousedown', e => { if (!playing || paused) return; if (e.button === 0) { if (Math.max(Math.abs(mdx), Math.abs(mdy)) < 5) { alt = !alt; dirNow = alt ? 'right' : 'left' } press.attack = dirNow; press.hold = true } if (e.button === 2) press.block = true })
+addEventListener('mouseup', e => { if (e.button === 0) press.hold = false; if (e.button === 2) press.block = false })
+const val = (n: string) => document.querySelector<HTMLInputElement>(`input[name=${n}]:checked`)!.value
+function menu(open: boolean) { $('menu').hidden = !open; $('hud').hidden = open; paused = open && playing; $('go').textContent = playing ? '계속 싸우기' : '결투 시작' }
+document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement !== canvas && playing && !autoBrain) menu(true) })
+$('menu').addEventListener('change', () => { if (['armor', 'foe', 'lv'].some(n => val(n) !== (choice as Record<string, string>)[n])) $('go').textContent = '결투 시작'; snd.setVolume(+$<HTMLInputElement>('vol').value); fx.bloodLevel = +$<HTMLSelectElement>('blood').value; fx.shakeOn = $<HTMLInputElement>('shake').checked; const l = $<HTMLSelectElement>('gfx').value === 'low'; if (l !== low) { low = l; bloom.enabled = !l; sun.shadow.mapSize.setScalar(l ? 1024 : 2048); sun.shadow.map?.dispose(); sun.shadow.map = null as never; size() } })
+$('go').onclick = () => {
+  const c = { armor: val('armor') as ArmorKind, foe: val('foe') as ArmorKind, lv: val('lv') as Difficulty }, changed = !playing || JSON.stringify(c) !== JSON.stringify(choice); Object.assign(choice, c); if (changed) { playing = true; reset() } menu(false); snd.start(); snd.setVolume(+$<HTMLInputElement>('vol').value)
+  const l = canvas.requestPointerLock() as unknown as Promise<void> | undefined; l?.catch?.(() => { }) }
+let shot = false
+async function boot() {
+  const exr = await new EXRLoader().loadAsync('env.exr'); exr.mapping = T.EquirectangularReflectionMapping; { const d = exr.image.data as Uint16Array, M = T.DataUtils.toHalfFloat(7); for (let i = 0; i < d.length; i++) d[i] = d[i] >= 0x8000 ? 0 : Math.min(d[i], M) } const pm = new T.PMREMGenerator(R); scene.environment = pm.fromEquirectangular(exr).texture; scene.environmentIntensity = .6; scene.environmentRotation.y = 0
+  ;[assets, world] = await Promise.all([loadSoldiers(), buildWorld(scene, R)]); await phys.init(world.obs)
+  ;[me, vMe] = make(1, 'light', '나'); me.spawn(new T.Vector3(-2.35, 0, .1), Math.PI - .25); [foe, vFoe] = make(0, 'heavy', '기사'); foe.spawn(new T.Vector3(-3.7, 0, .5), Math.PI - .55); brain = new Brain(foe, 'normal')
+  const idle = brain; idle.think = () => noInput(foe.yaw);
+  await R.compileAsync(scene, cam); $<HTMLButtonElement>('go').disabled = false; menu(true)
+  Object.assign(window, { G: { T, scene, cam, get me() { return me }, get foe() { return foe }, get vMe() { return vMe }, get vFoe() { return vFoe }, fx, phys, tick, step, noInput, setShot: (b: boolean) => { shot = b }, events, choice, reset, setYaw: (y: number, p: number) => { yaw = y; pitch = p }, play: () => { playing = true; reset(); menu(false) }, auto: () => { playing = true; reset(); autoBrain = new Brain(me, 'normal'); menu(false) }, press, comp, R } })
+  if (q.has('auto')) (window as any).G.auto(); if (!q.has('manual')) requestAnimationFrame(t => { last = t; frame(t) })
+}
+boot().catch(e => { $('go').textContent = '불러오기 실패'; console.error(e) })
