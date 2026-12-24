@@ -26,7 +26,7 @@ addEventListener('resize', size); size()
 
 const fx = new FX(scene), snd = new Audio3(), phys = new Physics(), clock = new Clock()
 let assets: Awaited<ReturnType<typeof loadSoldiers>>, world: Awaited<ReturnType<typeof buildWorld>>, me: Fighter, foe: Fighter, vMe: SoldierView, vFoe: SoldierView, brain: Brain, autoBrain: Brain | null = null
-let playing = false, paused = false, score = [0, 0], yaw = 0, pitch = .08, mdx = 0, mdy = 0, dirNow: AttackDir = 'right', alt = false, hurtT = 0, slow = 0, slowScale = 1, dbg = false, time = 0
+let noLock = false, playing = false, paused = false, score = [0, 0], yaw = 0, pitch = .08, mdx = 0, mdy = 0, dirNow: AttackDir = 'right', alt = false, hurtT = 0, slow = 0, slowScale = 1, dbg = false, time = 0
 const keys = new Set<string>(), press = { attack: null as AttackDir | null, hold: false, dodge: false, block: false }, choice = { armor: 'light' as ArmorKind, foe: 'heavy' as ArmorKind, lv: 'normal' as Difficulty }, camPos = new T.Vector3(), camAt = new T.Vector3()
 const respawn = { me: 0, foe: 0 }
 
@@ -96,9 +96,9 @@ function hud(dt: number) {
   }
 }
 function pick() { const ax = Math.abs(mdx), ay = Math.abs(mdy); if (Math.max(ax, ay) < 5) return; dirNow = ax > ay ? (mdx > 0 ? 'left' : 'right') : mdy < 0 ? 'over' : 'thrust' }
-addEventListener('keydown', e => { if (e.code === 'F1') { e.preventDefault(); dbg = !dbg } if (!playing) return; keys.add(e.code); if (e.code === 'Space') { e.preventDefault(); press.dodge = true } if (respawn.me > 0) { if (e.code === 'Digit1') choice.armor = 'light'; if (e.code === 'Digit2') choice.armor = 'heavy' } })
+addEventListener('keydown', e => { if (e.code === 'F1') { e.preventDefault(); dbg = !dbg } if (!playing) return; if (e.code === 'Escape') { if (autoBrain) stopWatch(); else if (noLock) menu(true) } keys.add(e.code); if (e.code === 'Space') { e.preventDefault(); press.dodge = true } if (respawn.me > 0) { if (e.code === 'Digit1') choice.armor = 'light'; if (e.code === 'Digit2') choice.armor = 'heavy' } })
 addEventListener('keyup', e => keys.delete(e.code)); addEventListener('blur', () => keys.clear()); addEventListener('contextmenu', e => e.preventDefault())
-addEventListener('mousemove', e => { if (!playing || paused || document.pointerLockElement !== canvas) return; const s = .0021 * +$<HTMLInputElement>('sens').value; yaw -= e.movementX * s; pitch = T.MathUtils.clamp(pitch + e.movementY * s, -.45, .75); mdx += e.movementX; mdy += e.movementY; pick() })
+addEventListener('mousemove', e => { if (!playing || paused || autoBrain || (document.pointerLockElement !== canvas && !noLock)) return; const s = .0021 * +$<HTMLInputElement>('sens').value; yaw -= e.movementX * s; pitch = T.MathUtils.clamp(pitch + e.movementY * s, -.45, .75); mdx += e.movementX; mdy += e.movementY; pick() })
 addEventListener('mousedown', e => { if (!playing || paused) return; if (e.button === 0) { if (Math.max(Math.abs(mdx), Math.abs(mdy)) < 5) { alt = !alt; dirNow = alt ? 'right' : 'left' } press.attack = dirNow; press.hold = true } if (e.button === 2) press.block = true })
 addEventListener('mouseup', e => { if (e.button === 0) press.hold = false; if (e.button === 2) press.block = false })
 const val = (n: string) => document.querySelector<HTMLInputElement>(`input[name=${n}]:checked`)!.value
@@ -106,15 +106,20 @@ function menu(open: boolean) { $('menu').hidden = !open; $('hud').hidden = open;
 document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement !== canvas && playing && !autoBrain) menu(true) })
 $('menu').addEventListener('change', () => { if (['armor', 'foe', 'lv'].some(n => val(n) !== (choice as Record<string, string>)[n])) $('go').textContent = '결투 시작'; snd.setVolume(+$<HTMLInputElement>('vol').value); fx.bloodLevel = +$<HTMLSelectElement>('blood').value; fx.shakeOn = $<HTMLInputElement>('shake').checked; const l = $<HTMLSelectElement>('gfx').value === 'low'; if (l !== low) { low = l; bloom.enabled = !l; sun.shadow.mapSize.setScalar(l ? 2048 : 4096); sun.shadow.map?.dispose(); sun.shadow.map = null as never; size() } })
 $('go').onclick = () => {
-  const c = { armor: val('armor') as ArmorKind, foe: val('foe') as ArmorKind, lv: val('lv') as Difficulty }, changed = !playing || JSON.stringify(c) !== JSON.stringify(choice); Object.assign(choice, c); if (changed) { playing = true; reset() } menu(false); snd.start(); snd.setVolume(+$<HTMLInputElement>('vol').value)
-  const l = canvas.requestPointerLock() as unknown as Promise<void> | undefined; l?.catch?.(() => { }) }
+  const c = { armor: val('armor') as ArmorKind, foe: val('foe') as ArmorKind, lv: val('lv') as Difficulty }, changed = !playing || JSON.stringify(c) !== JSON.stringify(choice); Object.assign(choice, c); if (changed) { playing = true; paused = false; reset() } menu(false); snd.start(); snd.setVolume(+$<HTMLInputElement>('vol').value)
+  const l = canvas.requestPointerLock() as unknown as Promise<void> | undefined; l?.catch?.(() => { noLock = true }) }
+// 관전: AI끼리 싸운다. 화면을 누르거나 Esc로 끝낸다
+const watch = () => { Object.assign(choice, { armor: val('armor'), foe: val('foe'), lv: val('lv') }); playing = true; paused = false; reset(); autoBrain = new Brain(me, choice.lv); menu(false); snd.start(); snd.setVolume(+$<HTMLInputElement>('vol').value) }
+const stopWatch = () => { autoBrain = null; menu(true); playing = false; paused = true; $('go').textContent = '결투 시작' }
+$('watch').onclick = watch; canvas.addEventListener('click', () => { if (autoBrain) stopWatch() })
 let shot = false
 const loaded = new Promise<void>(r => { T.DefaultLoadingManager.onLoad = r; T.DefaultLoadingManager.onProgress = (_u, n, t) => { $('go').textContent = `불러오는 중 ${Math.round(n / t * 100)}%` } })
+if (matchMedia('(pointer: coarse)').matches) { $<HTMLSelectElement>('gfx').value = 'low'; low = true; bloom.enabled = false; sun.shadow.mapSize.setScalar(2048); size() }
 async function boot() {
   ;[assets, world] = await Promise.all([loadSoldiers(), buildWorld(scene, R)]); await phys.init(world.obs)
   ;[me, vMe] = make(1, 'light', '나'); me.spawn(new T.Vector3(-2.35, 0, .1), Math.PI - .25); [foe, vFoe] = make(0, 'heavy', '기사'); foe.spawn(new T.Vector3(-3.7, 0, .5), Math.PI - .55); brain = new Brain(foe, 'normal')
   const idle = brain; idle.think = () => noInput(foe.yaw);
-  await loaded; T.DefaultLoadingManager.onProgress = () => { }; await R.compileAsync(scene, cam); $<HTMLButtonElement>('go').disabled = false; menu(true)
+  await loaded; T.DefaultLoadingManager.onProgress = () => { }; await R.compileAsync(scene, cam); $<HTMLButtonElement>('go').disabled = $<HTMLButtonElement>('watch').disabled = false; menu(true)
   Object.assign(window, { G: { T, scene, cam, get me() { return me }, get foe() { return foe }, get vMe() { return vMe }, get vFoe() { return vFoe }, fx, phys, tick, step, noInput, setShot: (b: boolean) => { shot = b }, events, choice, reset, setYaw: (y: number, p: number) => { yaw = y; pitch = p }, play: () => { playing = true; reset(); menu(false) }, auto: () => { playing = true; reset(); autoBrain = new Brain(me, 'normal'); menu(false) }, press, comp, R } })
   if (q.has('auto')) (window as any).G.auto(); if (!q.has('manual')) requestAnimationFrame(t => { last = t; frame(t) })
 }
