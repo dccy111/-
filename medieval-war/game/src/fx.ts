@@ -28,7 +28,7 @@ class Particles {
     const { P, Vv, C, S, G } = this
     for (let i = 0; i < this.n; i++) {
       this.life[i] -= dt; const j = i * 3, landed = G[j] > 1 && P[j + 1] < .012
-      if (this.life[i] <= 0 || (landed && this.onLand)) { if (landed) this.onLand!(P[j], P[j + 2], S[j]); const e = --this.n; for (const [a, k] of [[P, 3], [Vv, 3], [C, 4], [S, 3], [G, 3], [this.life, 1], [this.max, 1], [this.alpha, 1]] as [Float32Array, number][]) a.copyWithin(i * k, e * k, e * k + k); i--; continue }
+      if (this.life[i] <= 0 || (landed && this.onLand)) { if (landed) this.onLand?.(P[j], P[j + 2], S[j]); const e = --this.n; for (const [a, k] of [[P, 3], [Vv, 3], [C, 4], [S, 3], [G, 3], [this.life, 1], [this.max, 1], [this.alpha, 1]] as [Float32Array, number][]) a.copyWithin(i * k, e * k, e * k + k); i--; continue }
       if (landed) { Vv[j + 1] *= -.35; Vv[j] *= .6; Vv[j + 2] *= .6; P[j + 1] = .013 }
       const d = Math.exp(-G[j + 1] * dt); Vv[j] *= d; Vv[j + 1] = Vv[j + 1] * d - G[j] * dt; Vv[j + 2] *= d; for (let k = 0; k < 3; k++) P[j + k] += Vv[j + k] * dt
       S[j] += G[j + 2] * dt; const u = this.life[i] / this.max[i]; C[i * 4 + 3] = this.alpha[i] * (S[j + 2] > .5 ? Math.min(1, (1 - u) * 6) * u : Math.min(1, u * 2.5))

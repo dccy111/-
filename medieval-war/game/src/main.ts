@@ -3,7 +3,6 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js'
-import { EXRLoader } from 'three/addons/loaders/EXRLoader.js'
 import { ArmorKind, ARMOR, AttackDir, COMBAT, Difficulty, LONGSWORD, STEP } from './data'
 import { Brain } from './ai'
 import { Audio3 } from './audio'
@@ -12,14 +11,14 @@ import { Ev, Fighter, Input, noInput, separate } from './fighter'
 import { FX } from './fx'
 import { Physics } from './ragdoll'
 import { SoldierView, loadSoldiers } from './view'
-import { BOUND, buildWorld } from './world'
+import { BOUND, SUN, buildWorld } from './world'
 
 const $ = <E extends HTMLElement>(id: string) => document.getElementById(id) as E, q = new URLSearchParams(location.search)
 const canvas = $<HTMLCanvasElement>('c'), R = new T.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' })
-R.shadowMap.enabled = true; R.shadowMap.type = T.PCFShadowMap; R.toneMapping = T.ACESFilmicToneMapping; R.toneMappingExposure = 1.0
-const scene = new T.Scene(), cam = new T.PerspectiveCamera(58, 1, .05, 400), sun = new T.DirectionalLight(0xffe0bd, 2.6), SUN = new T.Vector3(-.78, .52, -.20).normalize()
-scene.fog = new T.FogExp2(0xb6b4ae, .016); scene.background = new T.Color(0xb6b4ae); sun.castShadow = true; sun.shadow.mapSize.setScalar(2048); sun.shadow.bias = -.0002; sun.shadow.normalBias = .018
-Object.assign(sun.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, near: 1, far: 60 }); scene.add(sun, sun.target)
+R.info.autoReset = false; R.shadowMap.enabled = true; R.shadowMap.type = T.PCFShadowMap; R.toneMapping = T.ACESFilmicToneMapping; R.toneMappingExposure = 1.0
+const scene = new T.Scene(), cam = new T.PerspectiveCamera(58, 1, .05, 400), sun = new T.DirectionalLight(0xffe0bd, 2.6)
+sun.castShadow = true; sun.shadow.mapSize.setScalar(4096); sun.shadow.bias = -.0002; sun.shadow.normalBias = .018
+Object.assign(sun.shadow.camera, { left: -24, right: 24, top: 22, bottom: -20, near: 1, far: 90 }); sun.position.copy(SUN).multiplyScalar(45); scene.add(sun, sun.target); scene.environmentIntensity = .85
 const rt = new T.WebGLRenderTarget(1, 1, { type: T.HalfFloatType, samples: 4 }), comp = new EffectComposer(R, rt), bloom = new UnrealBloomPass(new T.Vector2(1, 1), .22, .5, .95); comp.addPass(new RenderPass(scene, cam)); comp.addPass(bloom); comp.addPass(new OutputPass())
 let low = false
 function size() { const w = innerWidth, h = innerHeight; R.setPixelRatio(low ? Math.min(devicePixelRatio, 1) * .8 : Math.min(devicePixelRatio, 1.5)); R.setSize(w, h, false); comp.setPixelRatio(R.getPixelRatio()); comp.setSize(w, h); cam.aspect = w / h; cam.updateProjectionMatrix() }
@@ -82,13 +81,12 @@ function frame(now: number) {
 }
 function tick(dt: number) {
   let sdt = paused ? 0 : dt; if (slow > 0) { slow -= dt; sdt *= slowScale }
-  const a = clock.advance(sdt, step); vMe.update(a); vFoe.update(a); phys.apply(); vMe.legsUpdate(); vFoe.legsUpdate(); for (const d of phys.dolls) d.v.legsUpdate(); fx.trail(vMe, sdt); fx.trail(vFoe, sdt); fx.update(sdt); world.update(time, sdt); for (const p of world.fires) if (sdt && Math.random() < sdt * 5) fx.ember(p)
+  const a = clock.advance(sdt, step); vMe.update(a); vFoe.update(a); phys.apply(); vMe.legsUpdate(); vFoe.legsUpdate(); for (const d of phys.dolls) d.v.legsUpdate(); fx.trail(vMe, sdt); fx.trail(vFoe, sdt); fx.update(sdt); world.update(time, sdt); for (const p of world.fires) if (sdt && Math.random() < sdt * 5) fx.ember(p); for (const p of world.smoke) if (sdt && Math.random() < sdt * 2.2) fx.smoke(p, .34, .35)
   if (playing) camera(dt, a); else if (!shot) { const t = performance.now() / 14000; cam.position.set(Math.sin(t) * 1.3 - 1.5, 1.45, -6.1); cam.lookAt(-1.55, 1.12, 0); cam.fov = 45; cam.updateProjectionMatrix() }
-  const c = playing ? me.pos.clone().lerp(foe.pos, .4) : new T.Vector3(); sun.target.position.copy(c); sun.position.copy(c).addScaledVector(SUN, 30)
-  snd.ear.copy(cam.position); snd.right.setFromMatrixColumn(cam.matrixWorld, 0); hud(dt); comp.render(dt)
+  snd.ear.copy(cam.position); snd.right.setFromMatrixColumn(cam.matrixWorld, 0); hud(dt); R.info.reset(); comp.render(dt)
 }
 function hud(dt: number) {
-  if (!playing) return; hurtT = Math.max(0, hurtT - dt * 1.8); $('hurt').style.opacity = String(Math.min(1, hurtT * .8 + (me.hp < 35 ? .35 : 0))); $('hp').style.transform = `scaleX(${me.hp / 100})`; $('st').style.transform = `scaleX(${me.stamina / 100})`; $('foeHp').style.transform = `scaleX(${foe.hp / 100})`; $('foeName').textContent = foe.name; $('wpn').textContent = LONGSWORD.name + ' · ' + me.A.name
+  if (!playing) return; hurtT = Math.max(0, hurtT - dt * 1.8); $('hurt').style.opacity = String(Math.min(1, hurtT * .45 + (me.hp < 35 ? .22 : 0))); $('hp').style.transform = `scaleX(${me.hp / 100})`; $('st').style.transform = `scaleX(${me.stamina / 100})`; $('foeHp').style.transform = `scaleX(${foe.hp / 100})`; $('foeName').textContent = foe.name; $('wpn').textContent = LONGSWORD.name + ' · ' + me.A.name
   document.querySelectorAll<HTMLElement>('#ret u').forEach(u => u.classList.toggle('on', u.dataset.d === dirNow)); mdx *= Math.exp(-7 * dt); mdy *= Math.exp(-7 * dt)
   const m = respawn.me > 0 ? (respawn.me > COMBAT.respawn - 2 ? '쓰러졌다' : `쓰러졌다<small>${Math.ceil(respawn.me)}초 뒤 합류<br>1 경장 보병 · 2 중장 기사 (현재: ${ARMOR[choice.armor].name})</small>`) : respawn.foe > 0 ? '승리<small>다음 상대가 온다</small>' : ''; if ($('msg').innerHTML !== m) $('msg').innerHTML = m
   $('dbg').hidden = !dbg; dbgLines.visible = dbg
@@ -106,17 +104,17 @@ addEventListener('mouseup', e => { if (e.button === 0) press.hold = false; if (e
 const val = (n: string) => document.querySelector<HTMLInputElement>(`input[name=${n}]:checked`)!.value
 function menu(open: boolean) { $('menu').hidden = !open; $('hud').hidden = open; paused = open && playing; $('go').textContent = playing ? '계속 싸우기' : '결투 시작' }
 document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement !== canvas && playing && !autoBrain) menu(true) })
-$('menu').addEventListener('change', () => { if (['armor', 'foe', 'lv'].some(n => val(n) !== (choice as Record<string, string>)[n])) $('go').textContent = '결투 시작'; snd.setVolume(+$<HTMLInputElement>('vol').value); fx.bloodLevel = +$<HTMLSelectElement>('blood').value; fx.shakeOn = $<HTMLInputElement>('shake').checked; const l = $<HTMLSelectElement>('gfx').value === 'low'; if (l !== low) { low = l; bloom.enabled = !l; sun.shadow.mapSize.setScalar(l ? 1024 : 2048); sun.shadow.map?.dispose(); sun.shadow.map = null as never; size() } })
+$('menu').addEventListener('change', () => { if (['armor', 'foe', 'lv'].some(n => val(n) !== (choice as Record<string, string>)[n])) $('go').textContent = '결투 시작'; snd.setVolume(+$<HTMLInputElement>('vol').value); fx.bloodLevel = +$<HTMLSelectElement>('blood').value; fx.shakeOn = $<HTMLInputElement>('shake').checked; const l = $<HTMLSelectElement>('gfx').value === 'low'; if (l !== low) { low = l; bloom.enabled = !l; sun.shadow.mapSize.setScalar(l ? 2048 : 4096); sun.shadow.map?.dispose(); sun.shadow.map = null as never; size() } })
 $('go').onclick = () => {
   const c = { armor: val('armor') as ArmorKind, foe: val('foe') as ArmorKind, lv: val('lv') as Difficulty }, changed = !playing || JSON.stringify(c) !== JSON.stringify(choice); Object.assign(choice, c); if (changed) { playing = true; reset() } menu(false); snd.start(); snd.setVolume(+$<HTMLInputElement>('vol').value)
   const l = canvas.requestPointerLock() as unknown as Promise<void> | undefined; l?.catch?.(() => { }) }
 let shot = false
+const loaded = new Promise<void>(r => { T.DefaultLoadingManager.onLoad = r; T.DefaultLoadingManager.onProgress = (_u, n, t) => { $('go').textContent = `불러오는 중 ${Math.round(n / t * 100)}%` } })
 async function boot() {
-  const exr = await new EXRLoader().loadAsync('env.exr'); exr.mapping = T.EquirectangularReflectionMapping; { const d = exr.image.data as Uint16Array, M = T.DataUtils.toHalfFloat(7); for (let i = 0; i < d.length; i++) d[i] = d[i] >= 0x8000 ? 0 : Math.min(d[i], M) } const pm = new T.PMREMGenerator(R); scene.environment = pm.fromEquirectangular(exr).texture; scene.environmentIntensity = .6; scene.environmentRotation.y = 0
   ;[assets, world] = await Promise.all([loadSoldiers(), buildWorld(scene, R)]); await phys.init(world.obs)
   ;[me, vMe] = make(1, 'light', '나'); me.spawn(new T.Vector3(-2.35, 0, .1), Math.PI - .25); [foe, vFoe] = make(0, 'heavy', '기사'); foe.spawn(new T.Vector3(-3.7, 0, .5), Math.PI - .55); brain = new Brain(foe, 'normal')
   const idle = brain; idle.think = () => noInput(foe.yaw);
-  await R.compileAsync(scene, cam); $<HTMLButtonElement>('go').disabled = false; menu(true)
+  await loaded; T.DefaultLoadingManager.onProgress = () => { }; await R.compileAsync(scene, cam); $<HTMLButtonElement>('go').disabled = false; menu(true)
   Object.assign(window, { G: { T, scene, cam, get me() { return me }, get foe() { return foe }, get vMe() { return vMe }, get vFoe() { return vFoe }, fx, phys, tick, step, noInput, setShot: (b: boolean) => { shot = b }, events, choice, reset, setYaw: (y: number, p: number) => { yaw = y; pitch = p }, play: () => { playing = true; reset(); menu(false) }, auto: () => { playing = true; reset(); autoBrain = new Brain(me, 'normal'); menu(false) }, press, comp, R } })
   if (q.has('auto')) (window as any).G.auto(); if (!q.has('manual')) requestAnimationFrame(t => { last = t; frame(t) })
 }
